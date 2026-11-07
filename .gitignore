@@ -1,0 +1,15 @@
+# Secrets and local runtime
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.vscode/
+
+# Old versions kept only locally
+old/
+
+# Agent workspaces (normally live in WORK_ROOT outside the repo)
+state/
+staging/
+backups/
+new-projects/

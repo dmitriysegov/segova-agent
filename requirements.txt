@@ -1,0 +1,8 @@
+aiogram>=3.13,<4
+openai>=1.99,<3
+pydantic>=2.9,<3
+pydantic-settings>=2.5,<3
+# photo uploads (convert to WebP)
+pillow>=10
+# screenshots; after install run: python -m playwright install chromium
+playwright>=1.45

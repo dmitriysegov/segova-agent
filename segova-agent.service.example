@@ -1,0 +1,32 @@
+[Unit]
+Description=Segova staged Telegram agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=segova-agent
+Group=segova-agent
+WorkingDirectory=/opt/segova-agent
+EnvironmentFile=/opt/segova-agent/.env
+ExecStart=/opt/segova-agent/.venv/bin/python /opt/segova-agent/main.py
+Restart=on-failure
+RestartSec=5
+
+# The process cannot gain privileges and sees a mostly read-only system.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+
+# SOURCE_ROOT is read-only. Enable only the workspace directories required by main.py.
+ReadWritePaths=/srv/segova/staging /srv/segova/new-projects /srv/segova/backups /srv/segova/state
+
+[Install]
+WantedBy=multi-user.target
