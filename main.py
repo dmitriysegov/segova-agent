@@ -40,11 +40,13 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject
 from aiogram.types import (
+    BotCommand,
     BufferedInputFile,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputMediaPhoto,
+    MenuButtonCommands,
     Message,
 )
 from openai import AsyncOpenAI
@@ -625,7 +627,8 @@ class Agent:
         self.save(job)
         return f"✅ Применено, коммит {short}{push_note}. " + await self._rebuild_and_publish()
 
-    async def rollback(self, commit: str | None) -> str:
+    def rollback_target(self, commit: str | None) -> tuple[str, str]:
+        """(full hash, subject) of the commit /rollback would revert."""
         if commit:
             if not re.fullmatch(r"[0-9a-f]{4,40}", commit):
                 raise ValueError("укажите хеш коммита из /history")
@@ -637,7 +640,14 @@ class Agent:
                 if h not in reverted), "")
             if not target:
                 raise ValueError("нет изменений агента для отката")
-        subject = self._git("log", "-1", "--format=%s", target, check=False).strip()
+        info = self._git("log", "-1", "--format=%H%x00%s", target, check=False).strip()
+        if "\x00" not in info:
+            raise ValueError(f"коммит {target} не найден — возьмите хеш из /history")
+        full, subject = info.split("\x00", 1)
+        return full, subject
+
+    async def rollback(self, commit: str | None) -> str:
+        target, subject = self.rollback_target(commit)
         try:
             await asyncio.to_thread(self._git, "revert", "--no-edit", target)
         except RuntimeError as exc:
@@ -859,12 +869,39 @@ async def history_command(message: Message) -> None:
 async def rollback_command(message: Message, command: CommandObject) -> None:
     if not allowed(message.from_user and message.from_user.id) or await busy(message):
         return
+    try:
+        target, subject = agent().rollback_target((command.args or "").strip() or None)
+    except (ValueError, RuntimeError) as exc:
+        await message.answer(trim(f"Откат не выполнен: {exc}"))
+        return
+    # one tap in the command menu must not change the live site: ask first
+    await message.answer(
+        f"Откатить изменение?\n\n<code>{target[:7]}</code> {html.escape(subject)}\n\n"
+        "Сайт вернётся к состоянию до него (будет новый коммит-отмена).",
+        parse_mode=ParseMode.HTML,
+        reply_markup=kb([("↩️ Да, откатить", f"rb:{target}"), ("Не надо", "rb:no")]))
+
+
+@router.callback_query(F.data.regexp(r"^rb:(no|[0-9a-f]{40})$"))
+async def rollback_button(query: CallbackQuery) -> None:
+    if not allowed(query.from_user.id):
+        await query.answer("Доступ запрещён.", show_alert=True)
+        return
+    target = query.data.split(":")[1]
+    await query.message.edit_reply_markup(reply_markup=None)
+    if target == "no":
+        await query.answer("Ок, ничего не меняю")
+        return
     a = agent()
+    if a.lock.locked():
+        await query.answer("Занят другой задачей, попробуйте через минуту.", show_alert=True)
+        return
+    await query.answer("Откатываю…")
     async with a.lock:
         try:
-            await message.answer(await a.rollback((command.args or "").strip() or None))
+            await query.message.answer(await a.rollback(target))
         except (ValueError, RuntimeError) as exc:
-            await message.answer(trim(f"Откат не выполнен: {exc}"))
+            await query.message.answer(trim(f"Откат не выполнен: {exc}"))
 
 
 @router.message(Command("screenshot"))
@@ -1030,6 +1067,17 @@ async def other_message(message: Message) -> None:
         await message.answer("Я понимаю текстовые задачи и изображения. /help — справка.")
 
 
+# Shown in Telegram's "Menu" button and when typing "/".
+BOT_COMMANDS = [
+    BotCommand(command="help", description="Как пользоваться и все команды"),
+    BotCommand(command="screenshot", description="Скриншоты сайта (ПК и телефон)"),
+    BotCommand(command="history", description="Последние 10 изменений"),
+    BotCommand(command="rollback", description="Откатить последнее изменение"),
+    BotCommand(command="model", description="Выбрать модель (дешёвая / умная)"),
+    BotCommand(command="status", description="Модель, пути, токены за сегодня"),
+]
+
+
 async def main() -> None:
     global AGENT
     settings = Settings()
@@ -1038,6 +1086,11 @@ async def main() -> None:
     bot = Bot(settings.telegram_bot_token)
     dispatcher = Dispatcher()
     dispatcher.include_router(router)
+    try:
+        await bot.set_my_commands(BOT_COMMANDS)
+        await bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+    except Exception:
+        LOG.warning("could not register the command menu", exc_info=True)
     await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types())
 
 
