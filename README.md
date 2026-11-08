@@ -48,4 +48,25 @@ Copy-Item .env.example .env   # впишите токены и пути
 
 ## Сервер
 
-VPS (Python 3.10+, git, Node): `SITE_ROOT=/srv/segova/site` (клон репозитория сайта), `WORK_ROOT=/srv/segova/agent-work`, `PUBLISH_ROOT=/var/www/segova_inc`, `NPM_EXECUTABLE=/usr/bin/npm`. Шаблон службы — `segova-agent.service.example`. Не запускайте бота одновременно на ПК и сервере с одним токеном.
+Рабочая установка на VPS (dkln-inc.com):
+
+| Что | Где |
+|---|---|
+| пользователь службы | `segova` (без входа в shell) |
+| код агента | `/srv/segova/agent` — клон этого репозитория (deploy key только на чтение) |
+| сайт | `/srv/segova/site` — клон `segova-inc` (deploy key с записью: агент пушит коммиты) |
+| рабочая папка | `/srv/segova/work` |
+| опубликованный сайт | `/var/www/segova/site` — его отдаёт nginx |
+| служба | `segova-agent.service` (этот файл → `/etc/systemd/system/`) |
+
+SSH-ключи и алиасы `github-site` / `github-agent` — в `/srv/segova/.ssh/`.
+
+Обновить агента на сервере после `git push`:
+
+```bash
+cd /srv/segova/agent && sudo -u segova git pull && sudo -u segova .venv/bin/pip install -q -r requirements.txt && systemctl restart segova-agent
+```
+
+Логи: `journalctl -u segova-agent -f`. Если сайт правили вручную и запушили — `sudo -u segova git -C /srv/segova/site pull`.
+
+Не запускайте бота одновременно на ПК и сервере с одним токеном.

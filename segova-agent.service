@@ -1,0 +1,37 @@
+[Unit]
+Description=Segova Telegram agent (edits and publishes dkln-inc.com)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=segova
+Group=segova
+WorkingDirectory=/srv/segova/agent
+# Settings (tokens) are read by the app from /srv/segova/agent/.env, not exported to the environment.
+ExecStart=/srv/segova/agent/.venv/bin/python /srv/segova/agent/main.py
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=10
+
+# Keep the VPN safe on a 1 GB VPS: the agent (vite build, chromium) yields CPU and memory first.
+Nice=10
+CPUWeight=50
+MemoryHigh=550M
+MemoryMax=750M
+OOMScoreAdjust=500
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+# Writable: its home (site clone, workspace, ssh known_hosts, playwright cache) and the published site.
+ReadWritePaths=/srv/segova /var/www/segova
+
+[Install]
+WantedBy=multi-user.target

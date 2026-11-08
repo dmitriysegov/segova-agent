@@ -645,11 +645,16 @@ class Agent:
         shots: list[tuple[str, bytes]] = []
         try:
             async with async_playwright() as pw:
-                browser = await pw.chromium.launch(args=["--use-gl=angle", "--use-angle=swiftshader", "--ignore-gpu-blocklist"])
+                # Software WebGL. On a 1-CPU VPS the ANGLE flags make each screenshot take >60 s,
+                # plain unsafe-swiftshader takes ~13 s; on Windows the ANGLE flags render best.
+                gl_args = (["--use-gl=angle", "--use-angle=swiftshader", "--ignore-gpu-blocklist"]
+                           if os.name == "nt" else ["--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"])
+                browser = await pw.chromium.launch(args=gl_args)
                 for label, viewport, mobile in (("ПК", {"width": 1366, "height": 768}, False),
                                                 ("телефон", {"width": 390, "height": 844}, True)):
                     page = await browser.new_page(viewport=viewport, is_mobile=mobile, has_touch=mobile)
-                    await page.goto(url, wait_until="networkidle", timeout=30_000)
+                    page.set_default_timeout(90_000)
+                    await page.goto(url, wait_until="networkidle", timeout=60_000)
                     await page.wait_for_timeout(4500)  # preloader + intro animation
                     height = await page.evaluate("document.documentElement.scrollHeight")
                     frames = max(1, min(4, -(-height // viewport["height"])))
