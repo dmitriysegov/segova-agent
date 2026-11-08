@@ -224,6 +224,50 @@ def trim(text: str, limit: int = 3500) -> str:
     return text if len(text) <= limit else text[:limit] + "\n…"
 
 
+_PUNCT = "{}()[];:,=<>"
+
+
+def _loose_pattern(find: str) -> re.Pattern[str]:
+    """Regex for `find` that ignores differences in whitespace and line breaks
+    (models often write `a {` where the file has `a\\n{`, or re-indent code)."""
+    parts: list[str] = []
+    for token in re.findall(r"\s+|[^\s]", find.strip()):
+        if token.isspace():
+            parts.append(r"\s+")
+        elif token in _PUNCT:
+            parts.append(r"\s*" + re.escape(token) + r"\s*")
+        else:
+            parts.append(re.escape(token))
+    pattern = "".join(parts)
+    # collapse runs like \s*\s+\s* into one; \s+ only if nothing but \s+ was there
+    pattern = re.sub(r"(?:\\s[*+])+", lambda m: r"\s+" if m.group(0) == r"\s+" else r"\s*", pattern)
+    # the match must start and end on real characters, not on surrounding whitespace
+    pattern = re.sub(r"^\\s\*|\\s\*$", "", pattern)
+    return re.compile(pattern)
+
+
+def replace_once(text: str, find: str, replace: str, path: str) -> str:
+    """Replace the single occurrence of `find`; fall back to whitespace-insensitive matching."""
+    count = text.count(find)
+    if count == 1:
+        return text.replace(find, replace, 1)
+    if count == 0 and find.strip():
+        matches = list(_loose_pattern(find).finditer(text))
+        if len(matches) == 1:
+            m = matches[0]
+            # the match covers find.strip(), so drop the same outer whitespace from replace
+            lead = find[:len(find) - len(find.lstrip())]
+            trail = find[len(find.rstrip()):]
+            core = replace
+            if lead and core.startswith(lead):
+                core = core[len(lead):]
+            if trail and core.endswith(trail):
+                core = core[:len(core) - len(trail)]
+            return text[:m.start()] + core + text[m.end():]
+        count = len(matches)
+    raise ValueError(f"{path}: заменяемый фрагмент найден {count} раз(а): {find[:120]!r}")
+
+
 def clean_env() -> dict[str, str]:
     """Environment for child processes without our API secrets."""
     return {k: v for k, v in os.environ.items() if not SECRET_ENV.search(k) or k.startswith("GIT_")}
@@ -559,10 +603,7 @@ class Agent:
             else:
                 if current is None:
                     raise ValueError(f"файла {edit.path} нет")
-                count = current.count(edit.find)
-                if count != 1:
-                    raise ValueError(f"{edit.path}: заменяемый фрагмент найден {count} раз(а): {edit.find[:120]!r}")
-                new_text = current.replace(edit.find, edit.replace, 1)
+                new_text = replace_once(current, edit.find, edit.replace, edit.path)
             job.base.setdefault(edit.path, sha(original))
             updated[edit.path] = new_text
         return updated
@@ -746,9 +787,21 @@ async def run_task(message: Message, bot: Bot, task: str) -> None:
             await message.answer("Ошибка при обращении к модели. Сайт не тронут; подробности в логе.")
             return
     if job is None:
-        await message.answer(question)
+        PENDING_QUESTION[message.from_user.id] = (task, question, time.monotonic())
+        await message.answer(f"❓ {question}\n\nОтветьте одним сообщением — я учту его вместе с исходной задачей.")
         return
     await report(message, bot, job, time.monotonic() - started)
+
+
+# owner -> (task, question, asked_at): the next text message is treated as the answer
+PENDING_QUESTION: dict[int, tuple[str, str, float]] = {}
+_SMALL_TALK = re.compile(
+    r"^(ок(ей|ау)?|ok(ay)?|хорошо|ладно|понял[а]?|ясно|спасибо|спс|благодарю|да|нет|угу|ага|супер|класс|"
+    r"отлично|норм|привет|здравствуй(те)?|hi|hello|thanks?|👍|👌|🙏)[\s!.,)]*$", re.IGNORECASE)
+
+
+def is_small_talk(text: str) -> bool:
+    return bool(_SMALL_TALK.match(text.strip()))
 
 
 @router.message(Command("start", "help"))
@@ -865,6 +918,15 @@ async def task_message(message: Message, bot: Bot) -> None:
         await message.answer("Доступ запрещён.")
         return
     task = message.text.strip()
+    owner = message.from_user.id
+    asked = PENDING_QUESTION.pop(owner, None)
+    if asked and time.monotonic() - asked[2] < 1800:
+        # the reply answers the agent's question: keep the original task
+        task = f"{asked[0]}\n\nВопрос агента: {asked[1]}\nОтвет: {task}"
+    elif is_small_talk(task):
+        # "ок", "спасибо" etc. are not tasks; don't spend tokens inventing a change
+        await message.answer("👌 Чтобы изменить сайт, опишите задачу: что и где поменять. /help — все команды.")
+        return
     if len(task) > agent().s.max_task_chars:
         await message.answer(f"Слишком длинная задача (лимит {agent().s.max_task_chars} символов).")
         return
