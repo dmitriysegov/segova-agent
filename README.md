@@ -1,5 +1,7 @@
 # Segova Inc — агент сайта (Telegram)
 
+> English version: [README.en.md](README.en.md)
+
 Агент улучшает один Vite-сайт (`SITE_ROOT`) по задачам из Telegram, экономно расходуя токены, и ведёт историю изменений в git.
 
 ## Как работает задача
